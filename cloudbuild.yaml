@@ -1,0 +1,29 @@
+# Cloud Build alternative to building on the GitHub runner.
+# Triggered by the pipeline with:
+#   gcloud builds submit app --config cloudbuild.yaml --substitutions _REGISTRY=...,_TAG=...
+# The source uploaded is ./app, so Dockerfile paths below are relative to it.
+# Docs: https://cloud.google.com/build/docs/build-push-docker-image
+
+substitutions:
+  _REGISTRY: "europe-west1-docker.pkg.dev/PROJECT/phpapp-dev"
+  _TAG: "dev"
+
+steps:
+  - id: php
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "php/Dockerfile", "-t", "${_REGISTRY}/php:${_TAG}", "."]
+
+  - id: nginx
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "nginx/Dockerfile", "-t", "${_REGISTRY}/nginx:${_TAG}", "."]
+    waitFor: ["-"] # independent of the php build, run them in parallel
+
+# Cloud Build pushes these once every step succeeded (no partial pushes).
+images:
+  - "${_REGISTRY}/php:${_TAG}"
+  - "${_REGISTRY}/nginx:${_TAG}"
+
+options:
+  # Without this, builds started by a non-default service account can refuse to
+  # start because no logs bucket is configured.
+  logging: CLOUD_LOGGING_ONLY

@@ -1,0 +1,276 @@
+# CI/CD for the PHP-FPM + Nginx app on Cloud Run.
+#
+#   pull request  -> tests + lint + terraform plan (nothing is deployed)
+#   push to main  -> tests + lint, then build, push and deploy to *dev*
+#   manual run    -> same as above for the environment (dev|prod) you pick,
+#                    optionally building with Cloud Build instead of Docker on the runner
+#
+# Authentication uses Workload Identity Federation: no service account JSON key is
+# stored anywhere. See README "CI/CD setup" for the one-time GCP side of it.
+#
+# Secrets (Settings > Environments > <env> > Secrets):
+#   GCP_PROJECT_ID                   target project of that environment
+#   GCP_WORKLOAD_IDENTITY_PROVIDER   projects/123/locations/global/workloadIdentityPools/.../providers/...
+#   GCP_DEPLOYER_SA                  deployer service account e-mail
+#   TF_STATE_BUCKET                  bucket created by scripts/bootstrap-state.sh
+# The database password is deliberately NOT a GitHub secret: Terraform generates it
+# and stores it in Secret Manager, so it never transits through the pipeline.
+
+name: ci-cd
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy
+        type: choice
+        options: [dev, prod]
+        default: dev
+      builder:
+        description: Where to build the images
+        type: choice
+        options: [docker, cloudbuild]
+        default: docker
+
+# Least privilege by default; the deploy job asks for id-token explicitly.
+permissions:
+  contents: read
+
+# Never run two deploys of the same environment at once (Terraform state lock would
+# fail the second one anyway, this makes it queue instead). PRs may be cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || inputs.environment || 'dev' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # ------------------------------------------------------------------ tests
+  test:
+    name: PHP tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: pdo, pdo_sqlite # sqlite backs the DB test, no MySQL needed in CI
+          coverage: none
+          tools: composer:v2
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/composer
+          key: composer-${{ hashFiles('app/composer.json') }}
+          restore-keys: composer-
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Syntax check (php -l)
+        run: find src public -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Unit tests
+        run: vendor/bin/phpunit
+
+  # ------------------------------------------------------------------- lint
+  lint:
+    name: Lint (Docker, shell, Terraform)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Hadolint (php image)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: app/php/Dockerfile
+
+      - name: Hadolint (nginx image)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: app/nginx/Dockerfile
+
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh # preinstalled on ubuntu-latest runners
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive terraform
+
+      - name: terraform validate (no backend, no credentials needed)
+        working-directory: terraform
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+  # -------------------------------------------------------------- tf plan (PR)
+  plan:
+    name: Terraform plan (dev)
+    # Skipped for forks: they have no access to secrets and must not get cloud credentials.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [test, lint]
+    runs-on: ubuntu-latest
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_project_id: ${{ secrets.GCP_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (OIDC, keyless)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOYER_SA }}
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform plan
+        working-directory: terraform
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="prefix=phpapp/dev"
+          # -lock=false: a PR plan must not block a real deploy waiting on the state lock
+          terraform plan -input=false -lock=false -var-file=environments/dev.tfvars
+
+  # ----------------------------------------------------------------- deploy
+  deploy:
+    name: Build and deploy
+    if: github.event_name != 'pull_request'
+    needs: [test, lint]
+    runs-on: ubuntu-latest
+    # Picks the GitHub Environment, so prod can require a manual approval and have its own secrets.
+    environment: ${{ inputs.environment || 'dev' }}
+    permissions:
+      contents: read
+      id-token: write # needed to mint the OIDC token for Workload Identity Federation
+    env:
+      ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+      BUILDER: ${{ inputs.builder || 'docker' }}
+      TF_VAR_project_id: ${{ secrets.GCP_PROJECT_ID }}
+      IMAGE_TAG: ${{ github.sha }} # immutable tag: a deploy is always traceable to a commit
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (OIDC, keyless)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOYER_SA }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      # The region is read from the tfvars so there is a single source of truth.
+      - name: Resolve settings for this environment
+        run: |
+          REGION="$(sed -nE 's/^region[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' terraform/environments/${ENVIRONMENT}.tfvars)"
+          test -n "$REGION" || { echo "region not found in tfvars"; exit 1; }
+          echo "REGION=${REGION}" >> "$GITHUB_ENV"
+          echo "REGISTRY=${REGION}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/phpapp-${ENVIRONMENT}" >> "$GITHUB_ENV"
+
+      - name: Terraform init
+        working-directory: terraform
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="prefix=phpapp/${ENVIRONMENT}"
+
+      # Chicken-and-egg: Cloud Run needs images, images need a registry, the registry
+      # is Terraform. So the registry (and the APIs it needs) is applied first, alone.
+      # On later runs this is a no-op.
+      - name: Ensure Artifact Registry exists
+        working-directory: terraform
+        run: |
+          terraform apply -input=false -auto-approve \
+            -var-file=environments/${ENVIRONMENT}.tfvars \
+            -target=google_project_service.apis \
+            -target=google_artifact_registry_repository.app
+
+      # ---- build path 1: Docker on the runner, with layer cache in GitHub Actions cache
+      - name: Set up Docker Buildx
+        if: env.BUILDER == 'docker'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Let Docker push to Artifact Registry
+        if: env.BUILDER == 'docker'
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push php-fpm image
+        if: env.BUILDER == 'docker'
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          file: app/php/Dockerfile
+          push: true
+          tags: ${{ env.REGISTRY }}/php:${{ env.IMAGE_TAG }}
+          cache-from: type=gha,scope=php
+          cache-to: type=gha,scope=php,mode=max
+
+      - name: Build and push nginx image
+        if: env.BUILDER == 'docker'
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          file: app/nginx/Dockerfile
+          push: true
+          tags: ${{ env.REGISTRY }}/nginx:${{ env.IMAGE_TAG }}
+          cache-from: type=gha,scope=nginx
+          cache-to: type=gha,scope=nginx,mode=max
+
+      # ---- build path 2: Cloud Build (see cloudbuild.yaml), picked with the manual 'builder' input
+      - name: Build and push with Cloud Build
+        if: env.BUILDER == 'cloudbuild'
+        run: |
+          gcloud builds submit app \
+            --project "${{ secrets.GCP_PROJECT_ID }}" \
+            --region "${REGION}" \
+            --config cloudbuild.yaml \
+            --substitutions "_REGISTRY=${REGISTRY},_TAG=${IMAGE_TAG}"
+
+      # Terraform is the single source of truth for the deploy: it rolls a new Cloud Run
+      # revision because the image tag changed, and fixes any drift on the way.
+      - name: Terraform apply (deploy the new revision)
+        working-directory: terraform
+        run: |
+          terraform apply -input=false -auto-approve \
+            -var-file=environments/${ENVIRONMENT}.tfvars \
+            -var="image_tag=${IMAGE_TAG}"
+
+      - name: Publish static files to the bucket
+        working-directory: terraform
+        run: |
+          BUCKET="$(terraform output -raw static_bucket)"
+          # objects live under static/ so that URL path == object key behind the LB
+          gcloud storage rsync ../app/public/static "gs://${BUCKET}/static" \
+            --recursive --delete-unmatched-destination-objects
+
+      # Smoke test through the real entry point (load balancer IP), reusing our own script.
+      - name: Smoke test
+        run: |
+          IP="$(scripts/get-service-ip.sh -e "${ENVIRONMENT}" -p "${{ secrets.GCP_PROJECT_ID }}" -r "${REGION}" -c)"
+          {
+            echo "### Deployed \`${IMAGE_TAG:0:7}\` to **${ENVIRONMENT}**"
+            echo ""
+            echo "Load balancer IP: \`${IP}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
