@@ -2,7 +2,7 @@
 ENV ?= dev
 TF   = terraform -chdir=terraform
 
-.PHONY: help test up init plan apply destroy ip fmt
+.PHONY: help test up down init plan apply destroy ip fmt validate
 
 help:    ## show this help
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -12,6 +12,9 @@ test:    ## run the PHP unit tests
 
 up:      ## run the stack locally (http://localhost:8080)
 	docker compose up --build
+
+down:    ## stop and remove the local stack
+	docker compose down --remove-orphans
 
 init:    ## terraform init for ENV (dev|prod)
 	$(TF) init -reconfigure -backend-config=environments/$(ENV).backend.hcl
@@ -30,3 +33,8 @@ ip:      ## print the public IP of ENV
 
 fmt:     ## format terraform code
 	$(TF) fmt -recursive
+
+validate: ## check formatting and validate the Terraform code (no backend needed)
+	$(TF) fmt -check -recursive
+	$(TF) init -backend=false -input=false
+	$(TF) validate
