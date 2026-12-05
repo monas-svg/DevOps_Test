@@ -1,0 +1,25 @@
+# Local playground: same two-container layout as Cloud Run + a throwaway MySQL.
+#   docker compose up --build   ->   http://localhost:8080
+services:
+  nginx:
+    build: { context: ./app, dockerfile: nginx/Dockerfile }
+    ports: ["8080:8080"]
+    depends_on: [php]
+    network_mode: "service:php"   # share the network namespace like Cloud Run does
+  php:
+    build: { context: ./app, dockerfile: php/Dockerfile }
+    ports: ["8080:8080"]          # published here because nginx joins this namespace
+    environment:
+      APP_ENV: local
+      DB_HOST: mysql
+      DB_NAME: app
+      DB_USER: app
+      DB_PASSWORD: local-only-password
+    depends_on: [mysql]
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: app
+      MYSQL_USER: app
+      MYSQL_PASSWORD: local-only-password
+      MYSQL_RANDOM_ROOT_PASSWORD: "1"
