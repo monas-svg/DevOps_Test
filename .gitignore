@@ -1,0 +1,22 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfplan
+# Real var files may hold project ids / domains; the *.example ones are committed
+terraform/environments/*.auto.tfvars
+
+# PHP
+app/vendor/
+.phpunit.cache/
+.phpunit.result.cache
+
+# Script logs
+logs/
+*.log
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
