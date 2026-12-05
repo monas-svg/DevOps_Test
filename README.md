@@ -125,8 +125,11 @@ The `*.run.app` URL does **not** work from the internet; that is intended (ingre
 scripts/get-service-ip.sh -e dev                 # prints only the IP
 scripts/get-service-ip.sh -e prod -p my-prod -j  # JSON
 scripts/get-service-ip.sh -e dev -c              # also checks /healthz through that IP
+scripts/get-service-ip.sh -e prod -c -d app.example.com  # prod with a domain: checks https://app.example.com/healthz
 scripts/get-service-ip.sh -h
 ```
+
+With `-c` and no `-d`, the check uses plain HTTP on the IP. When HTTPS is enabled (a `domain` is set), port 80 only answers a 301 redirect, so the script accepts 200, 301 or 308 there; pass `-d <domain>` to get a real HTTPS check of the app (the managed certificate can take up to an hour to become active on a new environment).
 
 Cloud Run itself has no fixed public IP. What clients connect to is the reserved global address of the load balancer, which is what the script returns. It exits with a distinct code per failure type (missing gcloud, not logged in, resource not found...), retries transient gcloud errors, and writes a log to `logs/`. Details are in the header of the script.
 

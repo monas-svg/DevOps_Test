@@ -9,7 +9,7 @@
 # reserved global address is the IP users actually hit. This script reads it.
 #
 # Usage:
-#   scripts/get-service-ip.sh -e <dev|staging|prod> [-p project] [-r region] [-a app] [-j] [-c]
+#   scripts/get-service-ip.sh -e <dev|staging|prod> [-p project] [-r region] [-a app] [-d domain] [-j] [-c]
 #
 #   -e  environment (required)
 #   -p  GCP project id. Default: $GCP_PROJECT_ID_<ENV>, then $GCP_PROJECT_ID,
@@ -17,6 +17,10 @@
 #   -r  region. Default: $GCP_REGION or europe-west1
 #   -a  application name used as resource prefix. Default: phpapp
 #   -j  JSON output instead of the bare IP
+#   -d  public domain of the environment (e.g. app.example.com). With -c, the health
+#       check is then done over HTTPS for that domain, forced to resolve to the LB IP.
+#       Without -d, HTTP is used: a 301/308 is accepted, because when HTTPS is enabled
+#       the LB answers port 80 with a redirect (proof that it routes, not of the app).
 #   -c  also do a HTTP GET on /healthz through that IP (needs curl)
 #   -h  help
 #
@@ -43,6 +47,7 @@ ENVIRONMENT=""
 PROJECT_ID=""
 REGION="${GCP_REGION:-europe-west1}"
 APP_NAME="phpapp"
+DOMAIN=""
 JSON_OUTPUT=false
 HEALTH_CHECK=false
 ERR_FILE="$(mktemp)"
@@ -100,12 +105,13 @@ gcloud_get() {
 
 # -------------------------------------------------------------- arguments ---
 
-while getopts ":e:p:r:a:jch" opt; do
+while getopts ":e:p:r:a:d:jch" opt; do
   case "${opt}" in
     e) ENVIRONMENT="${OPTARG}" ;;
     p) PROJECT_ID="${OPTARG}" ;;
     r) REGION="${OPTARG}" ;;
     a) APP_NAME="${OPTARG}" ;;
+    d) DOMAIN="${OPTARG}" ;;
     j) JSON_OUTPUT=true ;;
     c) HEALTH_CHECK=true ;;
     h) usage; exit 0 ;;
@@ -175,15 +181,28 @@ log INFO "resolved ip=${IP} run_url=${RUN_URL:-n/a}"
 # 3) optional end-to-end check through the LB
 if "${HEALTH_CHECK}"; then
   # A new LB takes a few minutes to start routing, so allow several tries.
+  # With a domain: HTTPS on that name, pinned to the LB IP (--resolve), so the managed
+  # certificate validates and no DNS record is needed yet. Only 200 is accepted.
+  # Without a domain: plain HTTP on the IP. If HTTPS is enabled on the LB, port 80 only
+  # answers a redirect, so 301/308 counts as "the LB is routing".
+  if [[ -n "${DOMAIN}" ]]; then
+    CHECK_URL="https://${DOMAIN}/healthz"
+    CURL_ARGS=(--resolve "${DOMAIN}:443:${IP}")
+    OK_CODES=" 200 "
+  else
+    CHECK_URL="http://${IP}/healthz"
+    CURL_ARGS=()
+    OK_CODES=" 200 301 308 "
+  fi
   ok=false
   for i in 1 2 3 4 5 6; do
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://${IP}/healthz" || true)"
-    if [[ "${code}" == "200" ]]; then ok=true; break; fi
-    log WARN "health check ${i}/6 returned '${code:-none}', waiting 10s"
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 ${CURL_ARGS[@]+"${CURL_ARGS[@]}"} "${CHECK_URL}" || true)"
+    if [[ "${OK_CODES}" == *" ${code} "* ]]; then ok=true; break; fi
+    log WARN "health check ${i}/6 on ${CHECK_URL} returned '${code:-none}', waiting 10s"
     sleep 10
   done
-  "${ok}" || die 7 "http://${IP}/healthz did not return 200 (LB may still be provisioning)"
-  log INFO "health check OK"
+  "${ok}" || die 7 "${CHECK_URL} did not answer as expected (LB may still be provisioning)"
+  log INFO "health check OK (${CHECK_URL}, HTTP ${code})"
 fi
 
 # --------------------------------------------------------------- output ---
