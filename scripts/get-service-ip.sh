@@ -17,10 +17,9 @@
 #   -r  region. Default: $GCP_REGION or europe-west1
 #   -a  application name used as resource prefix. Default: phpapp
 #   -j  JSON output instead of the bare IP
-#   -d  public domain of the environment (e.g. app.example.com). With -c, the health
-#       check is then done over HTTPS for that domain, forced to resolve to the LB IP.
-#       Without -d, HTTP is used: a 301/308 is accepted, because when HTTPS is enabled
-#       the LB answers port 80 with a redirect (proof that it routes, not of the app).
+#   -d  public domain of the environment, e.g. app.example.com. With -c the health check
+#       then goes over HTTPS to that name, pinned to the LB IP. Without -d it is plain HTTP
+#       on the IP, and a 301 or 308 counts as OK: once HTTPS is on, port 80 only redirects.
 #   -c  also do a HTTP GET on /healthz through that IP (needs curl)
 #   -h  help
 #
@@ -180,11 +179,11 @@ log INFO "resolved ip=${IP} run_url=${RUN_URL:-n/a}"
 
 # 3) optional end-to-end check through the LB
 if "${HEALTH_CHECK}"; then
-  # A new LB takes a few minutes to start routing, so allow several tries.
-  # With a domain: HTTPS on that name, pinned to the LB IP (--resolve), so the managed
-  # certificate validates and no DNS record is needed yet. Only 200 is accepted.
-  # Without a domain: plain HTTP on the IP. If HTTPS is enabled on the LB, port 80 only
-  # answers a redirect, so 301/308 counts as "the LB is routing".
+  # A new LB needs a few minutes before it routes, so try several times.
+  # With a domain: HTTPS on that name, pinned to the LB IP with --resolve. The managed
+  # certificate is then valid and the DNS record is not needed yet. Only a 200 is accepted.
+  # Without a domain: plain HTTP on the IP. If the LB has HTTPS on, port 80 only answers
+  # with a redirect, so a 301 or 308 just tells us the LB is routing.
   if [[ -n "${DOMAIN}" ]]; then
     CHECK_URL="https://${DOMAIN}/healthz"
     CURL_ARGS=(--resolve "${DOMAIN}:443:${IP}")
