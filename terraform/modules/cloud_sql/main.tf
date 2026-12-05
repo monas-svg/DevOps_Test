@@ -1,9 +1,9 @@
-# Cloud SQL for MySQL + application database/user + the password stored in Secret Manager.
-# Docs: https://cloud.google.com/sql/docs/mysql/create-instance
-#       https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/sql_database_instance
+# Cloud SQL for MySQL, the application database and user, and the password in Secret Manager.
+# See https://cloud.google.com/sql/docs/mysql/create-instance
+# and https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/sql_database_instance
 
-# Instance names are reserved for ~1 week after deletion, so a destroy/apply cycle
-# with a fixed name fails. A short random suffix avoids that annoying trap.
+# A deleted instance name stays reserved for about a week, so destroy then apply with a
+# fixed name fails. A short random suffix avoids that.
 resource "random_id" "suffix" {
   byte_length = 2
 }
@@ -25,8 +25,8 @@ resource "google_sql_database_instance" "this" {
 
     backup_configuration {
       enabled                        = true
-      start_time                     = "02:00" # UTC, low traffic window
-      binary_log_enabled             = true    # required for point-in-time recovery on MySQL
+      start_time                     = "02:00" # UTC, quiet hours
+      binary_log_enabled             = true    # needed for point-in-time recovery on MySQL
       transaction_log_retention_days = 7
       backup_retention_settings {
         retained_backups = var.backup_retention_count
@@ -34,10 +34,10 @@ resource "google_sql_database_instance" "this" {
     }
 
     ip_configuration {
-      # Public IPv4 is enabled but NO authorized network is configured, so nothing can
-      # reach it directly. Cloud Run goes through the Cloud SQL connector (unix socket),
-      # which authenticates with IAM and encrypts with mTLS.
-      # The stricter alternative is private IP + Direct VPC egress, see extra.md.
+      # The instance has a public IPv4 but no authorized network, so nobody can reach it
+      # directly. Cloud Run goes through the Cloud SQL connector (unix socket), which uses
+      # IAM and mTLS. A private IP with Direct VPC egress would be stricter, it is in the
+      # README list of next steps.
       ipv4_enabled = true
       ssl_mode     = "ENCRYPTED_ONLY"
     }
@@ -61,12 +61,12 @@ resource "google_sql_database" "app" {
   charset  = "utf8mb4"
 }
 
-# The password never appears in a tfvars file or in the pipeline: Terraform
-# generates it, MySQL gets it, and the app reads it from Secret Manager.
-# (It does live in the Terraform state, which is why the state bucket is locked down.)
+# The password is never in a tfvars file or in the pipeline. Terraform generates it, gives
+# it to MySQL and stores it in Secret Manager, which is where the app reads it. It does end
+# up in the Terraform state, so the state bucket is locked down.
 resource "random_password" "db" {
   length  = 32
-  special = false # avoids quoting headaches in DSNs
+  special = false # special characters cause quoting problems in DSNs
 }
 
 resource "google_sql_user" "app" {
@@ -74,7 +74,7 @@ resource "google_sql_user" "app" {
   instance = google_sql_database_instance.this.name
   name     = var.database_user
   password = random_password.db.result
-  host     = "%" # Cloud SQL connector connections arrive as 'cloudsqlproxy~<ip>', % covers it
+  host     = "%" # connector connections show up as cloudsqlproxy~<ip>, '%' covers that
 }
 
 resource "google_secret_manager_secret" "db_password" {

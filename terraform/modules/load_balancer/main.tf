@@ -1,14 +1,14 @@
-# Global external Application Load Balancer:
-#   /static/*  -> backend bucket (Cloud Storage + Cloud CDN)
-#   everything else -> serverless NEG -> Cloud Run
-# HTTPS (Google-managed cert + HTTP->HTTPS redirect) is switched on when var.domain is set.
-# Docs: https://cloud.google.com/load-balancing/docs/https/setting-up-https-serverless
+# Global external Application Load Balancer.
+#   /static/*        goes to the backend bucket (Cloud Storage + Cloud CDN)
+#   everything else  goes to a serverless NEG, then to Cloud Run
+# When var.domain is set, HTTPS is on (managed certificate and an HTTP to HTTPS redirect).
+# See https://cloud.google.com/load-balancing/docs/https/setting-up-https-serverless
 
 locals {
   https_enabled = var.domain != ""
 }
 
-# Reserved so the IP survives a rebuild of the LB (DNS records keep working).
+# Reserved, so the IP survives a rebuild of the load balancer and DNS keeps working.
 resource "google_compute_global_address" "this" {
   project = var.project_id
   name    = "${var.name_prefix}-ip"
@@ -57,8 +57,8 @@ resource "google_compute_backend_bucket" "static" {
   }
 }
 
-# Object keys in the bucket are 'static/<file>' so the URL path maps 1:1 to the object
-# and we need no URL rewrite.
+# Objects in the bucket are named static/<file>, so the URL path is the object name
+# and no rewrite is needed.
 resource "google_compute_url_map" "this" {
   project         = var.project_id
   name            = "${var.name_prefix}-urlmap"
@@ -80,7 +80,7 @@ resource "google_compute_url_map" "this" {
   }
 }
 
-# ---- HTTPS branch (only with a domain) ----
+# HTTPS part, only when there is a domain
 resource "google_compute_managed_ssl_certificate" "this" {
   count   = local.https_enabled ? 1 : 0
   project = var.project_id
@@ -109,7 +109,7 @@ resource "google_compute_global_forwarding_rule" "https" {
   target                = google_compute_target_https_proxy.this[0].id
 }
 
-# ---- HTTP branch: redirect when HTTPS exists, plain serving otherwise ----
+# HTTP part: redirects to HTTPS when there is a domain, serves the app as is otherwise
 resource "google_compute_url_map" "redirect" {
   count   = local.https_enabled ? 1 : 0
   project = var.project_id

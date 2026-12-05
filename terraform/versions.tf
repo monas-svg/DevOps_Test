@@ -12,11 +12,11 @@ terraform {
     }
   }
 
-  # Remote state in a GCS bucket (locking is built in, no extra table needed like on AWS).
-  # The bucket/prefix are NOT hardcoded so one codebase serves every environment:
+  # Remote state in a GCS bucket. Locking is built in, no extra lock table like on AWS.
+  # Bucket and prefix are not hardcoded, so the same code serves every environment:
   #   terraform init -backend-config=environments/dev.backend.hcl
-  # The bucket itself is created by scripts/bootstrap-state.sh (chicken-and-egg).
-  # Docs: https://cloud.google.com/docs/terraform/resource-management/store-state
+  # scripts/bootstrap-state.sh creates the bucket (Terraform cannot create its own backend).
+  # See https://cloud.google.com/docs/terraform/resource-management/store-state
   backend "gcs" {}
 }
 

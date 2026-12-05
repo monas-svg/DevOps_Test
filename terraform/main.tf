@@ -1,5 +1,5 @@
-# Root module: wires the reusable modules together.
-# Order of creation is driven by references, plus explicit depends_on for API enablement.
+# Root module: it just wires the modules together.
+# The order comes from the references between resources, plus a depends_on on the API enablement.
 
 locals {
   name_prefix = "${var.app_name}-${var.environment}"
@@ -10,11 +10,11 @@ locals {
     managed_by  = "terraform"
   }
 
-  # <region>-docker.pkg.dev/<project>/<repo>/<image>:<tag>
+  # an image path looks like <region>-docker.pkg.dev/<project>/<repo>/<image>:<tag>
   registry_url = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.app.repository_id}"
 }
 
-# Optional: only when the project does not exist yet.
+# Only created when create_project = true. Most of the time the project already exists.
 resource "google_project" "this" {
   count           = var.create_project ? 1 : 0
   project_id      = var.project_id
@@ -24,8 +24,9 @@ resource "google_project" "this" {
   labels          = local.labels
 }
 
-# APIs are enabled explicitly: a fresh project has none, and the first apply
-# fails with a cryptic 403 otherwise.
+# Enable the APIs ourselves. A new project has none on, and the first apply fails
+# with a confusing 403 otherwise.
+# See https://cloud.google.com/service-usage/docs/enable-disable
 resource "google_project_service" "apis" {
   for_each = toset([
     "run.googleapis.com",
@@ -39,7 +40,7 @@ resource "google_project_service" "apis" {
 
   project            = var.project_id
   service            = each.value
-  disable_on_destroy = false # do not break other things living in the project on destroy
+  disable_on_destroy = false # on destroy, leave the APIs on in case something else uses them
 
   depends_on = [google_project.this]
 }
@@ -52,7 +53,8 @@ resource "google_artifact_registry_repository" "app" {
   format        = "DOCKER"
   labels        = local.labels
 
-  # Keep the repo from growing forever: delete untagged layers after a week.
+  # Untagged images pile up, so drop them after a week.
+  # See https://cloud.google.com/artifact-registry/docs/repositories/cleanup-policy
   cleanup_policies {
     id     = "delete-untagged"
     action = "DELETE"
@@ -65,6 +67,7 @@ resource "google_artifact_registry_repository" "app" {
   depends_on = [google_project_service.apis]
 }
 
+# Cloud SQL instance, database, user and the password secret.
 module "cloud_sql" {
   source = "./modules/cloud_sql"
 
@@ -81,6 +84,7 @@ module "cloud_sql" {
   depends_on = [google_project_service.apis]
 }
 
+# Bucket for the static files.
 module "static_bucket" {
   source = "./modules/storage"
 
@@ -93,6 +97,7 @@ module "static_bucket" {
   depends_on = [google_project_service.apis]
 }
 
+# The Cloud Run service (nginx + php-fpm). The image tag is what a deploy changes.
 module "cloud_run" {
   source = "./modules/cloud_run"
 
@@ -114,6 +119,7 @@ module "cloud_run" {
   depends_on = [google_project_service.apis]
 }
 
+# Load balancer in front of Cloud Run and the bucket.
 module "load_balancer" {
   source = "./modules/load_balancer"
 

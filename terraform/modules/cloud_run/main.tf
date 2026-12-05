@@ -1,24 +1,24 @@
-# Cloud Run service with two containers (multi-container / sidecar):
-#   - nginx  : ingress container, receives the traffic on 8080, serves static files
-#   - php    : PHP-FPM sidecar on 127.0.0.1:9000, talks to Cloud SQL through a unix socket
-# Docs: https://cloud.google.com/run/docs/deploying#sidecars
-#       https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloud_run_v2_service
+# Cloud Run service with two containers (the "sidecar" setup):
+#   nginx  receives the traffic on 8080 and serves the static files
+#   php    is the php-fpm sidecar on port 9000, it talks to Cloud SQL through a unix socket
+# See https://cloud.google.com/run/docs/deploying#sidecars
+# and https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloud_run_v2_service
 
-# Dedicated service account: least privilege instead of the default compute SA (which is Editor).
+# Own service account for the service. The default compute one has the Editor role, way too much.
 resource "google_service_account" "run" {
   project      = var.project_id
   account_id   = "${var.name_prefix}-run"
   display_name = "Cloud Run runtime (${var.name_prefix})"
 }
 
-# Needed to open the Cloud SQL connector socket.
+# Lets the service open the Cloud SQL connector socket.
 resource "google_project_iam_member" "sql_client" {
   project = var.project_id
   role    = "roles/cloudsql.client"
   member  = "serviceAccount:${google_service_account.run.email}"
 }
 
-# Read access to ONE secret only, not to every secret of the project.
+# Access to this one secret only, not to every secret in the project.
 resource "google_secret_manager_secret_iam_member" "db_password" {
   project   = var.project_id
   secret_id = var.db_password_secret_id
@@ -33,8 +33,8 @@ resource "google_cloud_run_v2_service" "this" {
   deletion_protection = var.deletion_protection
   labels              = var.labels
 
-  # Only the HTTP(S) load balancer can reach the service; the *.run.app URL is closed.
-  # This is what lets us put Cloud Armor / a custom domain in front without a bypass.
+  # Only the load balancer can reach the service, the *.run.app URL is closed.
+  # That way a WAF or a custom domain put in front of it cannot be bypassed.
   ingress = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
 
   template {
@@ -53,11 +53,11 @@ resource "google_cloud_run_v2_service" "this" {
       }
     }
 
-    # ---- ingress container ----
+    # nginx, the container that receives the traffic
     containers {
       name       = "nginx"
       image      = var.nginx_image
-      depends_on = ["php"] # do not start nginx before php-fpm is ready
+      depends_on = ["php"] # nginx waits for php to be up
 
       ports {
         container_port = 8080
@@ -80,7 +80,7 @@ resource "google_cloud_run_v2_service" "this" {
       }
     }
 
-    # ---- php-fpm sidecar ----
+    # php-fpm sidecar
     containers {
       name  = "php"
       image = var.php_image
@@ -123,7 +123,7 @@ resource "google_cloud_run_v2_service" "this" {
         mount_path = "/cloudsql"
       }
 
-      # php-fpm has no HTTP endpoint, so a TCP probe on the FastCGI port is the honest check.
+      # php-fpm does not speak HTTP, so the probe is a plain TCP check on the FastCGI port.
       startup_probe {
         tcp_socket {
           port = 9000
@@ -141,9 +141,9 @@ resource "google_cloud_run_v2_service" "this" {
   ]
 }
 
-# "Public" at the IAM level, but still only reachable through the load balancer
-# because of the ingress setting above. The LB does not send an identity token,
-# so the invoker permission has to be open.
+# Public at the IAM level, but still only reachable through the load balancer because of
+# the ingress setting above. The load balancer does not send an identity token, so the
+# invoker role has to be given to allUsers.
 resource "google_cloud_run_v2_service_iam_member" "invoker" {
   project  = var.project_id
   location = google_cloud_run_v2_service.this.location

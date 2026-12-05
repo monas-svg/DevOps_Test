@@ -1,10 +1,10 @@
-# Bucket for static assets, fronted by the load balancer (backend bucket + Cloud CDN).
-# Docs: https://cloud.google.com/storage/docs/creating-buckets
-#       https://cloud.google.com/load-balancing/docs/backend-bucket
+# Bucket for the static files, served by the load balancer (backend bucket + Cloud CDN).
+# See https://cloud.google.com/storage/docs/creating-buckets
+# and https://cloud.google.com/load-balancing/docs/backend-bucket
 
 resource "google_storage_bucket" "static" {
   project                     = var.project_id
-  name                        = var.bucket_name # globally unique, hence a variable
+  name                        = var.bucket_name # globally unique, so it is a variable
   location                    = var.location
   storage_class               = "STANDARD"
   uniform_bucket_level_access = true
@@ -12,7 +12,7 @@ resource "google_storage_bucket" "static" {
   labels                      = var.labels
 
   versioning {
-    enabled = true # cheap safety net against a bad deploy overwriting assets
+    enabled = true # cheap protection against a bad deploy overwriting the files
   }
 
   lifecycle_rule {
@@ -33,9 +33,9 @@ resource "google_storage_bucket" "static" {
   }
 }
 
-# Static assets are public by nature (CSS, JS, images). Read-only, objects only:
-# allUsers cannot list the bucket nor write to it.
-# If an org policy forbids allUsers (domain restricted sharing), see the README troubleshooting.
+# Static files are public anyway (CSS, JS, images). objectViewer only: allUsers can read the
+# objects but cannot list the bucket or write to it. If an org policy blocks allUsers
+# (domain restricted sharing), see the troubleshooting part of the README.
 resource "google_storage_bucket_iam_member" "public_read" {
   count  = var.public_read ? 1 : 0
   bucket = google_storage_bucket.static.name
