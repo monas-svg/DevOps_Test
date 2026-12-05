@@ -74,7 +74,7 @@ HTML;
 
             return [200, 'application/json', json_encode(['status' => 'ok'] + $info, JSON_THROW_ON_ERROR)];
         } catch (Throwable $e) {
-            // Full detail goes to stderr (-> Cloud Logging), the client only gets a generic message.
+            // The details go to stderr (so Cloud Logging), the client only gets a generic message.
             error_log('DB check failed: ' . $e->getMessage());
 
             return [503, 'application/json', '{"status":"error","message":"database unavailable"}'];

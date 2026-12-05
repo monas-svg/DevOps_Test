@@ -28,7 +28,7 @@ final class RouterTest extends TestCase
 
     public function testHealthzNeverTouchesTheDatabase(): void
     {
-        // the factory throws if called, so a pass proves it is not
+        // the factory throws if it is called, so passing proves /healthz never touches the db
         [$status, , $body] = $this->router()->dispatch('GET', '/healthz');
 
         $this->assertSame(200, $status);
@@ -67,7 +67,7 @@ final class RouterTest extends TestCase
     public function testDbEndpointReturnsServerInfoWhenUp(): void
     {
         $pdo = new \PDO('sqlite::memory:');
-        // sqlite has no VERSION()/NOW(), register tiny shims so ping() runs unchanged
+        // sqlite has no VERSION() or NOW(), so register small stand-ins and ping() runs as is
         $pdo->sqliteCreateFunction('VERSION', static fn () => '8.0-test');
         $pdo->sqliteCreateFunction('NOW', static fn () => '2026-01-01 00:00:00');
         $pdo->setAttribute(\PDO::ATTR_DEFAULT_FETCH_MODE, \PDO::FETCH_ASSOC);

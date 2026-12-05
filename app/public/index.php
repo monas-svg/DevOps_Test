@@ -10,7 +10,7 @@ use App\Router;
 $router = new Router(
     static fn (): Database => Database::fromEnv(),
     getenv('APP_ENV') ?: 'dev',
-    // Cloud Run injects K_REVISION, handy to see which revision answered.
+    // Cloud Run sets K_REVISION, handy to see which revision answered.
     getenv('K_REVISION') ?: 'local',
 );
 
