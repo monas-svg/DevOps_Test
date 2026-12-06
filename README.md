@@ -1,23 +1,19 @@
-# PHP-FPM and N
+# PHP-FPM on Google Cloud Run
 
-This document describes the architecture and deployment of a PHP application using Cloud Run, Cloud SQL, and other Google Cloud services. The application is containerized with nginx and php-fpm, and it utilizes a global HTTP(S) load balancer, serverless NEGs, and Cloud CDN for efficient traffic management and content delivery.
+A PHP
 
-# Architecture Overview
+## Architecture overview
 
-Traffic comes
+The global HTTP(S) load balancer receives public traffic and routes it to one serverless NEG:
 
-- The
-- All other requests are sent to a serverless NEG.
-- The serverless NEG forwards the requests to the Cloud Run service.
-- The Cloud Run service consists of two components: nginx, listening on port 8080, and php-fpm, listening on port 9000. They communicate over localhost, with nginx handling static files and passing PHP requests to php-fpm.
-- Cloud SQL 
+- `/static/*` is served from Cloud Storage through Cloud CDN.
+- All application requests are routed to Cloud Run.
+- Cloud Run runs Nginx and PHP-FPM as containers in the same network namespace.
+- Nginx listens on port 8080 and serves local static files as a fallback.
+- PHP-FPM listens on port 9000 on `127.0.0.1`.
+- PHP connects to Cloud SQL through the Cloud SQL connector socket; no database password is stored in the source code.
 
-Some things to know about this design:
-
-- nginx and php-fpm are two containers in the same Cloud Run instance, so they share a network namespace and communicate over localhost. nginx serves the static files
-- The application accesses Cloud SQL via the Cloud SQL connector socket. There is no authorized network and no password in any configuration file.
-- `/static/*` is served by the load balancer directly from the bucket, with Cloud CDN in front. nginx keeps its own copy of the files as a fallback solution, which also allows `
-- HTTPS is activated when you set `domain` in the tfvars (managed certificate plus HTTP to HTTPS redirect). Without a domain, you get plain HTTP on the load balancer IP, which is acceptable for a test.
+When `domain` is set in an environment tfvars file, Terraform creates a Google-managed certificate and redirects HTTP to HTTPS. Without a domain, the load balancer provides a plain HTTP endpoint at its reserved IP address.
 
 ## Structure of the repository
 
@@ -40,11 +36,21 @@ extra.md                What I added beyond the brief, and why
 
 ## Before you begin
 
-You need a GCP project with billing enabled (or rights to create one, see `create_project`), gcloud connected (`gcloud auth login && gcloud auth application-default login`), terraform >= 1.6 and docker. PHP 8.3 and
-- **State bucket** : `bucket` in `terraform/environments/<env>.backend.hcl`. The bootstrap script below creates it and displays the name.
-- **Domain** (optional) : `domain` in the tfvars. Leave it empty for HTTP on the load balancer IP.
+- A GCP project with billing enabled
+- `gcloud` authenticated with application-default credentials
+- Terraform 1.6 or newer
+- Docker for local builds and tests
+- PHP 8.3 or newer for direct local PHP checks
 
-The differences between dev and prod (database level, HA, min/max instances, deletion protection) are only in `environments/*.tfvars`.
+Create a remote Terraform state bucket before the first deployment:
+
+```bash
+scripts/bootstrap-state.sh "<gcp-project-id>"
+```
+
+Put the returned bucket name in `terraform/environments/dev.backend.hcl` or `prod.backend.hcl`. The environment tfvars files use placeholder bucket names and, for production, a placeholder domain. Replace them with globally unique or real values before deployment.
+
+The main differences between `dev` and `prod` are database size and availability, instance scaling, and deletion protection.
 
 ## Deploying
 
@@ -75,6 +81,8 @@ docker build -f ../app/nginx/Dockerfile -t $REGISTRY/nginx:$TAG ../app && docker
 terraform apply
 
 # 6. Static files
+BUCKET="$(terraform output -raw static_bucket)"
+gcloud storage rsync ../app/public/static "gs://${BUCKET}/static" --recursive --delete-unmatched-destination-objects
 ```
 Be patient on the first apply. Cloud SQL alone takes around 10 minutes, and the load balancer needs a few more before it answers. A 404 or 502 right after the apply is normal, give it 3 to 5 minutes.
 
@@ -104,7 +112,9 @@ scripts/get-service-ip.sh -e prod -c -d app.example.com   # prod with a domain: 
 scripts/get-service-ip.sh -h
 ```
 
-Cloud Run has no fixed public IP of its own. What clients actually connect to is the reserved global address of the load balancer, and that is what the
+Cloud Run has no fixed public IP of its own. The stable public address belongs to the global load balancer created by Terraform. The script reads that reserved address and can optionally run an end-to-end health check.
+
+With `-c` and no `-d`, the script checks plain HTTP on the load balancer IP. When HTTPS is configured, HTTP redirects are accepted. With `-d`, it pins HTTPS to the load balancer IP through that domain name and requires HTTP 200 from `/healthz`.
 
 About `-c`: without `-d` the check is plain HTTP on the IP. Once HTTPS is on (a `domain` is set), port 80 only answers a redirect, so the script accepts 200, 301 or 308 there. Pass `-d <domain>` to get a real HTTPS check of the app. The managed certificate can take up to an hour to become active on a new environment.
 
@@ -129,7 +139,7 @@ gcloud iam workload-identity-pools create github --
 gcloud iam workload-identity-pools providers create-oidc github-repo --project $PROJECT_ID \
   --location global --workload-identity-pool github \
   --issuer-uri https://token.actions.githubusercontent.com \
-  --attribute-mapping 'google.subject=assertion.sub,attribute.repository=assertion.repository' \
+  --attribute-mapping 'google.subject=assertion.sub,attribute.repository=assertion.repository
   --attribute-condition "assertion.repository=='${GH_REPO}'"
 
 # only this
@@ -159,7 +169,7 @@ Then go to GitHub, **Settings > Environments > dev** (and `prod`, ideally with r
 - `GCP_DEPLOYER_SA`: `gh-deployer@<project>.iam.gserviceaccount.com`
 - `TF_STATE_BUCKET`: the state bucket name
 
-The database password is deliberately not a GitHub secret. Terraform generates it, gives it to Cloud SQL and stores it in Secret Manager, and Cloud Run reads it from there, so the pipeline never sees it. I preferred that to copying it into a CI secret. The catch is that it still ends up in the Terraform state, which is why the state bucket has versioning, uniform access and public access prevention.
+The database password is deliberately not a GitHub secret. Terraform generates it, gives it to Cloud SQL and stores it in Secret Manager, and Cloud Run reads it from there, so the pipeline never sees it. I preferred that to copying it into a CI secret. The catch is that it still ends up in the Terraform state, which is why the state bucket has
 
 ## Running things locally
 
@@ -182,15 +192,11 @@ make up          # nginx + php-fpm + MySQL on http://localhost:8080
 
 **502 or 404 from the IP right after apply.** The load balancer is still propagating (3 to 5 minutes). Retry, or use `scripts/get-service-ip.sh -e dev -c`, which retries for you.
 
-**`/static/style.css` gives 404 or 403.** Either the files weren't synced to `gs://<bucket>/static/` (the `static/` prefix matters)
+**`/static/style.css` gives 404 or 403.** Confirm that the files were synchronized to `gs://<bucket>/static/` and that the bucket policy allows the load balancer and CDN to read them.
 
-**`members/allUsers ... violates organization policy`.** Domain restricted sharing is on. Relax it for the project, or serve the static files through nginx only by removing the `/static/*` path rule.
+**Managed certificate stuck in `PROVISIONING`.** Create the DNS A record for `domain` and point it to the load balancer IP. A newly created certificate can take up to an hour to become active.
 
-**Cloud SQL name already exists after a destroy.** Deleted names stay reserved for about a week. The module adds a random suffix, so a re-create gets a fresh name.
-
-**Managed certificate stuck in `PROVISIONING`.** The DNS A record for `domain` has to point at the load balancer IP first. After that it can still take up
-
-**`get-service-ip.sh` exits
+**`get-service-ip.sh` exits with code 5.** The reserved address does not exist for the selected project and environment, or Terraform has not been applied successfully.
 
 ## Problems I ran into
 

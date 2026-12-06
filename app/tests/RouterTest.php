@@ -28,7 +28,7 @@ final class RouterTest extends TestCase
 
     public function testHealthzNeverTouchesTheDatabase(): void
     {
-        [$status] = $this->router()->dispatch('GET', '/healthz');
+        [$status, , $body] = $this->router()->dispatch('GET', '/healthz');
 
         $this->assertSame(200, $status);
         $this->assertSame('ok', $body);
