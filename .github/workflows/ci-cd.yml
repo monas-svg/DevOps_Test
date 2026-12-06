@@ -178,7 +178,7 @@ jobs:
 
       - name: Set up Docker Buildx
         if: env.BUILDER == 'docker'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Let Docker push to Artifact Registry
         if: env.BUILDER == 'docker'
