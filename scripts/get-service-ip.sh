@@ -36,10 +36,12 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-readonly SCRIPT_NAME="$(basename "$0")"
-readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly LOG_DIR="${LOG_DIR:-${SCRIPT_DIR}/../logs}"
-readonly LOG_FILE="${LOG_DIR}/get-service-ip-$(date +%Y%m%d).log"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+LOG_DIR="${LOG_DIR:-${SCRIPT_DIR}/../logs}"
+readonly LOG_DIR
+LOG_FILE="${LOG_DIR}/get-service-ip-$(date +%Y%m%d).log"
+readonly LOG_FILE
 readonly MAX_ATTEMPTS=3
 
 ENVIRONMENT=""
