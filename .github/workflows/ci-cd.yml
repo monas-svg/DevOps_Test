@@ -1,22 +1,3 @@
-# CI/CD for the PHP-FPM + Nginx app on Cloud Run.
-#
-#   pull request  -> tests, lint and a terraform plan. Nothing gets deployed.
-#   push to main  -> tests, lint, then build, push and deploy to dev.
-#   manual run    -> same thing for the environment you pick (dev or prod). You can also
-#                    build with Cloud Build instead of Docker on the runner.
-#
-# Auth goes through Workload Identity Federation, so there is no service account JSON key
-# anywhere. The one-time GCP side of that is in the README ("Setting up the pipeline").
-#
-# Secrets (Settings > Environments > <env> > Secrets):
-#   GCP_PROJECT_ID                   project of that environment
-#   GCP_WORKLOAD_IDENTITY_PROVIDER   projects/123/locations/global/workloadIdentityPools/.../providers/...
-#   GCP_DEPLOYER_SA                  e-mail of the deployer service account
-#   TF_STATE_BUCKET                  the bucket scripts/bootstrap-state.sh created
-#
-# The database password is not a GitHub secret, on purpose. Terraform generates it and
-# puts it in Secret Manager, so the pipeline never handles it.
-
 name: ci-cd
 
 on:
@@ -38,13 +19,9 @@ on:
         options: [docker, cloudbuild]
         default: docker
 
-# Read-only by default. The jobs that need an OIDC token ask for id-token themselves.
 permissions:
   contents: read
 
-# Two deploys of the same environment should never run at the same time. The Terraform
-# state lock would reject the second one anyway, this way it just waits in line instead
-# of failing. PR runs can be cancelled freely when a new commit comes in.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || inputs.environment || 'dev' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -64,7 +41,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: "8.3"
-          extensions: pdo, pdo_sqlite # the DB test runs on sqlite, so CI needs no MySQL
+          extensions: pdo, pdo_sqlite
           coverage: none
           tools: composer:v2
 
@@ -118,7 +95,6 @@ jobs:
 
   plan:
     name: Terraform plan (dev)
-    # Skipped on forks: they can't read our secrets, and they shouldn't get cloud credentials anyway.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     needs: [test, lint]
     runs-on: ubuntu-latest
@@ -145,7 +121,6 @@ jobs:
           terraform init -input=false \
             -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
             -backend-config="prefix=phpapp/dev"
-          # -lock=false so a PR plan can't hold up a real deploy waiting on the state lock
           terraform plan -input=false -lock=false -var-file=environments/dev.tfvars
 
   deploy:
@@ -153,12 +128,10 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: [test, lint]
     runs-on: ubuntu-latest
-    # This line picks the GitHub Environment, which is how prod gets its own secrets
-    # and can require a manual approval.
     environment: ${{ inputs.environment || 'dev' }}
     permissions:
       contents: read
-      id-token: write # lets the job request the OIDC token used by Workload Identity Federation
+      id-token: write
     env:
       ENVIRONMENT: ${{ inputs.environment || 'dev' }}
       BUILDER: ${{ inputs.builder || 'docker' }}
@@ -180,13 +153,13 @@ jobs:
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3
 
-      # The region comes from the tfvars, so it's only defined in one place.
       - name: Resolve settings for this environment
         run: |
           REGION="$(sed -nE 's/^region[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' terraform/environments/${ENVIRONMENT}.tfvars)"
           test -n "$REGION" || { echo "region not found in tfvars"; exit 1; }
-          echo "REGION=${REGION}" >> "$GITHUB_ENV"
+          echo
           echo "REGISTRY=${REGION}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/phpapp-${ENVIRONMENT}" >> "$GITHUB_ENV"
+          echo "REGION=${REGION}" >> "$GITHUB_ENV"
 
       - name: Terraform init
         working-directory: terraform
@@ -195,9 +168,6 @@ jobs:
             -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
             -backend-config="prefix=phpapp/${ENVIRONMENT}"
 
-      # Chicken and egg: Cloud Run needs images, images need a registry, and the registry
-      # is created by Terraform. So we apply the registry (and the APIs it depends on)
-      # alone first. After the first run this step does nothing.
       - name: Ensure Artifact Registry exists
         working-directory: terraform
         run: |
@@ -206,7 +176,6 @@ jobs:
             -target=google_project_service.apis \
             -target=google_artifact_registry_repository.app
 
-      # ---- Build option 1: Docker on the runner, with the layer cache kept in the GitHub Actions cache
       - name: Set up Docker Buildx
         if: env.BUILDER == 'docker'
         uses: docker/setup-buildx-action@v3
@@ -237,7 +206,6 @@ jobs:
           cache-from: type=gha,scope=nginx
           cache-to: type=gha,scope=nginx,mode=max
 
-      # ---- Build option 2: Cloud Build (see cloudbuild.yaml), chosen with the manual 'builder' input
       - name: Build and push with Cloud Build
         if: env.BUILDER == 'cloudbuild'
         run: |
@@ -247,8 +215,6 @@ jobs:
             --config cloudbuild.yaml \
             --substitutions "_REGISTRY=${REGISTRY},_TAG=${IMAGE_TAG}"
 
-      # Terraform does the actual deploy. The image tag changed, so it rolls out a new
-      # Cloud Run revision, and it corrects any drift it finds on the way.
       - name: Terraform apply (deploy the new revision)
         working-directory: terraform
         run: |
@@ -260,11 +226,9 @@ jobs:
         working-directory: terraform
         run: |
           BUCKET="$(terraform output -raw static_bucket)"
-          # files go under static/ so the URL path matches the object key behind the load balancer
           gcloud storage rsync ../app/public/static "gs://${BUCKET}/static" \
             --recursive --delete-unmatched-destination-objects
 
-      # Smoke test through the real entry point (the load balancer IP), using our own script.
       - name: Smoke test
         run: |
           IP="$(scripts/get-service-ip.sh -e "${ENVIRONMENT}" -p "${{ secrets.GCP_PROJECT_ID }}" -r "${REGION}" -c)"

@@ -6,14 +6,6 @@ namespace App;
 
 use PDO;
 
-/**
- * Small wrapper around PDO.
- *
- * On Cloud Run the Cloud SQL instance is mounted as a unix socket in
- * /cloudsql/<connection-name> (set up in terraform/modules/cloud_run), so the app
- * never opens a TCP connection to a public IP.
- * See https://cloud.google.com/sql/docs/mysql/connect-run
- */
 final class Database
 {
     public function __construct(private readonly PDO $pdo)
@@ -25,7 +17,6 @@ final class Database
         $socket = getenv('DB_SOCKET') ?: '';
         $name   = getenv('DB_NAME') ?: 'app';
 
-        // No socket set: use plain TCP, which is what docker compose does locally.
         $dsn = $socket !== ''
             ? sprintf('mysql:unix_socket=%s;dbname=%s;charset=utf8mb4', $socket, $name)
             : sprintf('mysql:host=%s;dbname=%s;charset=utf8mb4', getenv('DB_HOST') ?: '127.0.0.1', $name);
@@ -39,7 +30,6 @@ final class Database
         return new self($pdo);
     }
 
-    /** @return array{version:string,now:string} */
     public function ping(): array
     {
         $row = $this->pdo->query('SELECT VERSION() AS version, NOW() AS now')->fetch();

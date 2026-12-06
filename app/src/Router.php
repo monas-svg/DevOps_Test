@@ -6,13 +6,8 @@ namespace App;
 
 use Throwable;
 
-/**
- * Deliberately tiny front controller. Returning [status, content-type, body]
- * instead of echoing keeps it trivially unit-testable.
- */
 final class Router
 {
-    /** @param callable():Database $dbFactory lazily builds the DB so / and /healthz never depend on MySQL */
     public function __construct(
         private $dbFactory,
         private readonly string $environment = 'dev',
@@ -20,7 +15,6 @@ final class Router
     ) {
     }
 
-    /** @return array{0:int,1:string,2:string} */
     public function dispatch(string $method, string $path): array
     {
         $path = rtrim(parse_url($path, PHP_URL_PATH) ?: '/', '/') ?: '/';
@@ -74,7 +68,6 @@ HTML;
 
             return [200, 'application/json', json_encode(['status' => 'ok'] + $info, JSON_THROW_ON_ERROR)];
         } catch (Throwable $e) {
-            // The details go to stderr (so Cloud Logging), the client only gets a generic message.
             error_log('DB check failed: ' . $e->getMessage());
 
             return [503, 'application/json', '{"status":"error","message":"database unavailable"}'];

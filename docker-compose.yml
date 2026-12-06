@@ -1,14 +1,12 @@
-# Local setup: the same two containers as on Cloud Run, plus a throwaway MySQL.
-#   docker compose up --build   ->   http://localhost:8080
 services:
   nginx:
     build: { context: ./app, dockerfile: nginx/Dockerfile }
     ports: ["8080:8080"]
     depends_on: [php]
-    network_mode: "service:php"   # same network namespace as php, like on Cloud Run
+    network_mode: "service:php"
   php:
     build: { context: ./app, dockerfile: php/Dockerfile }
-    ports: ["8080:8080"]          # published here, because nginx uses the network of this container
+    ports: ["8080:8080"]
     environment:
       APP_ENV: local
       DB_HOST: mysql
