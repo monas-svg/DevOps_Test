@@ -1,4 +1,3 @@
-# Identity of the deployment
 variable "project_id" {
   description = "GCP project id. Created by this config only when create_project = true."
   type        = string
@@ -26,7 +25,6 @@ variable "app_name" {
   default     = "phpapp"
 }
 
-# Optional project creation
 variable "create_project" {
   description = "Create the GCP project. Leave false if the project already exists (most common)."
   type        = bool
@@ -45,7 +43,6 @@ variable "org_id" {
   default     = null
 }
 
-# Settings that change per environment (values are in environments/*.tfvars)
 variable "db_name" {
   description = "Name of the application database."
   type        = string

@@ -1,6 +1,3 @@
-# Root module: it just wires the modules together.
-# The order comes from the references between resources, plus a depends_on on the API enablement.
-
 locals {
   name_prefix = "${var.app_name}-${var.environment}"
 
@@ -14,7 +11,6 @@ locals {
   registry_url = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.app.repository_id}"
 }
 
-# Only created when create_project = true. Most of the time the project already exists.
 resource "google_project" "this" {
   count           = var.create_project ? 1 : 0
   project_id      = var.project_id
@@ -24,9 +20,6 @@ resource "google_project" "this" {
   labels          = local.labels
 }
 
-# Enable the APIs ourselves. A new project has none on, and the first apply fails
-# with a confusing 403 otherwise.
-# See https://cloud.google.com/service-usage/docs/enable-disable
 resource "google_project_service" "apis" {
   for_each = toset([
     "run.googleapis.com",
@@ -40,7 +33,7 @@ resource "google_project_service" "apis" {
 
   project            = var.project_id
   service            = each.value
-  disable_on_destroy = false # on destroy, leave the APIs on in case something else uses them
+  disable_on_destroy = false
 
   depends_on = [google_project.this]
 }
@@ -84,7 +77,6 @@ module "cloud_sql" {
   depends_on = [google_project_service.apis]
 }
 
-# Bucket for the static files.
 module "static_bucket" {
   source = "./modules/storage"
 
@@ -97,7 +89,6 @@ module "static_bucket" {
   depends_on = [google_project_service.apis]
 }
 
-# The Cloud Run service (nginx + php-fpm). The image tag is what a deploy changes.
 module "cloud_run" {
   source = "./modules/cloud_run"
 
@@ -119,7 +110,6 @@ module "cloud_run" {
   depends_on = [google_project_service.apis]
 }
 
-# Load balancer in front of Cloud Run and the bucket.
 module "load_balancer" {
   source = "./modules/load_balancer"
 
