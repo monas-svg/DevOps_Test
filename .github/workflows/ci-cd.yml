@@ -82,7 +82,7 @@ jobs:
         run: shellcheck scripts/*.sh # already installed on the ubuntu-latest runners
 
       - name: Set up Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
 
       - name: terraform fmt
         run: terraform fmt -check -recursive terraform
@@ -113,7 +113,7 @@ jobs:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_DEPLOYER_SA }}
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
 
       - name: Terraform plan
         working-directory: terraform
@@ -151,7 +151,7 @@ jobs:
         uses: google-github-actions/setup-gcloud@v2
 
       - name: Set up Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
 
       - name: Resolve settings for this environment
         run: |
