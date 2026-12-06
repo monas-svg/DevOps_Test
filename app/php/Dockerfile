@@ -5,7 +5,7 @@ WORKDIR /app
 COPY composer.json composer.lock ./
 RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --optimize-autoloader
 
-FROM php:8.3-fpm-alpine AS runtime
+FROM php:8.6-fpm-alpine AS runtime
 
 RUN docker-php-ext-install -j"$(nproc)" pdo_mysql \
  && rm -rf /tmp/* /var/cache/apk/*
