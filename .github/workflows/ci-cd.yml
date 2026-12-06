@@ -34,7 +34,7 @@ jobs:
         working-directory: app
     steps:
       - name: Check out the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up PHP
         uses: shivammathur/setup-php@v2
@@ -65,7 +65,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Hadolint (php image)
         uses: hadolint/hadolint-action@v3.1.0
@@ -104,7 +104,7 @@ jobs:
     env:
       TF_VAR_project_id: ${{ secrets.GCP_PROJECT_ID }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Validate required GitHub secrets
         env:
@@ -156,7 +156,7 @@ jobs:
       IMAGE_TAG: ${{ github.sha }} # the tag never changes, so any deploy maps back to one commit
     steps:
       - name: Check out the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate required GitHub secrets
         env:
